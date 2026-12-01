@@ -167,7 +167,7 @@ def get_answer(
 ) -> dict:
     """Return {"answer": str, "sources": [str], "generated_by": "llm"|"retrieval"|"none",
     "confidence": "high"|"low"|"none", "department": str}."""
-    dept_label = department if department != "general" else "the relevant department"
+    dept_label = department if department != "general" else "relevant department"
 
     docs = _retrieve(query, top_k=top_k, department=department)
     confidence = _assess_confidence(docs or [])
