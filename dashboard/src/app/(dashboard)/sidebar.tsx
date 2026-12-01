@@ -1,6 +1,6 @@
 "use client";
 
-import { BarChart3, FileText, Gauge, LayoutGrid, Settings, Sparkles } from "lucide-react";
+import { BarChart3, ClipboardCheck, FileText, Gauge, LayoutGrid, Settings, Sparkles } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 
@@ -11,6 +11,7 @@ const NAV_ITEMS = [
   { href: "/documents", label: "Documents", icon: FileText },
   { href: "/analytics", label: "Analytics", icon: BarChart3 },
   { href: "/usage", label: "Usage", icon: Gauge },
+  { href: "/evals", label: "Evals", icon: ClipboardCheck },
   { href: "/settings", label: "Settings", icon: Settings },
 ];
 
@@ -24,7 +25,7 @@ export function Sidebar() {
           <Sparkles size={16} />
         </span>
         <div className="leading-tight">
-          <div className="text-sm font-semibold">SMG HR Assistant</div>
+          <div className="text-sm font-semibold">Knowledge Assistant</div>
           <div className="text-xs text-foreground-muted">Admin dashboard</div>
         </div>
       </div>

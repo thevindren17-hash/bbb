@@ -1,4 +1,6 @@
 python-telegram-bot>=20,<21
 openai>=1.0,<2
-supabase>=2.0,<3
+google-genai>=1.0,<2
+cloud-sql-python-connector[pg8000]>=1.0,<2
+SQLAlchemy>=2.0,<3
 python-dotenv>=1.0,<2

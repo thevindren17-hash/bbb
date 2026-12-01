@@ -2,11 +2,11 @@
 
 import { revalidatePath } from "next/cache";
 
-import { createClient } from "@/lib/supabase/server";
+import { getPool } from "@/lib/db";
 
 export async function deleteDocument(id: string) {
-  const supabase = await createClient();
-  const { error } = await supabase.from("documents").delete().eq("id", id);
-  if (error) throw new Error(error.message);
+  const pool = await getPool();
+  if (!pool) throw new Error("Cloud SQL is not configured on the server.");
+  await pool.query("DELETE FROM documents WHERE id = $1", [id]);
   revalidatePath("/documents");
 }

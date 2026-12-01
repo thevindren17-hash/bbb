@@ -62,6 +62,27 @@ export function UploadForm() {
       </div>
 
       <div className="space-y-1.5">
+        <label htmlFor="department" className="text-sm font-medium">
+          Department
+        </label>
+        <select
+          id="department"
+          name="department"
+          defaultValue="general"
+          className="rounded-lg border border-border bg-transparent px-3 py-2 text-sm outline-none transition-colors focus:border-accent"
+        >
+          <option value="general">General</option>
+          <option value="hr">HR</option>
+          <option value="engineering">Engineering</option>
+          <option value="finance">Finance</option>
+          <option value="legal">Legal</option>
+          <option value="operations">Operations</option>
+          <option value="sales">Sales</option>
+          <option value="marketing">Marketing</option>
+        </select>
+      </div>
+
+      <div className="space-y-1.5">
         <label htmlFor="lang" className="text-sm font-medium">
           Language
         </label>

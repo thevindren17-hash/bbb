@@ -1,6 +1,6 @@
 import { PageHeader } from "@/components/page-header";
 import { StatCard } from "@/components/stat-card";
-import { createClient } from "@/lib/supabase/server";
+import { getPool } from "@/lib/db";
 
 import { UsageChart } from "./usage-chart";
 
@@ -24,7 +24,7 @@ function startOfDay(d: Date) {
 }
 
 export default async function UsagePage() {
-  const supabase = await createClient();
+  const pool = await getPool();
 
   const today = startOfDay(new Date());
   const weekStart = new Date(today);
@@ -32,13 +32,22 @@ export default async function UsagePage() {
   const monthStart = new Date(today);
   monthStart.setDate(monthStart.getDate() - 29);
 
-  const { data, error } = await supabase
-    .from("token_usage")
-    .select("source, total_tokens, estimated_cost_usd, created_at")
-    .gte("created_at", monthStart.toISOString())
-    .returns<Row[]>();
+  let rows: Row[] = [];
+  let errorMessage: string | null = null;
 
-  const rows = data ?? [];
+  if (!pool) {
+    errorMessage = "Cloud SQL is not configured on the server.";
+  } else {
+    try {
+      const result = await pool.query<Row>(
+        "SELECT source, total_tokens, estimated_cost_usd, created_at FROM token_usage WHERE created_at >= $1",
+        [monthStart.toISOString()]
+      );
+      rows = result.rows;
+    } catch (err) {
+      errorMessage = err instanceof Error ? err.message : "Failed to load usage.";
+    }
+  }
 
   let todayTokens = 0;
   let todayCost = 0;
@@ -85,10 +94,10 @@ export default async function UsagePage() {
     <div className="space-y-8">
       <PageHeader
         title="Usage"
-        description="OpenAI token consumption and estimated cost across every channel."
+        description="Token consumption and estimated cost across every channel."
       />
 
-      {error && <p className="text-sm text-red-600">{error.message}</p>}
+      {errorMessage && <p className="text-sm text-red-600">{errorMessage}</p>}
 
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
         <StatCard label="Today" value={`${todayTokens.toLocaleString()} tok`} sublabel={`$${todayCost.toFixed(4)} est.`} />

@@ -11,6 +11,7 @@ type DocRow = {
   title: string;
   filename: string;
   lang: string;
+  department: string;
   created_at: string;
   chunk_count: number;
 };
@@ -44,6 +45,7 @@ export function DocumentList({ documents }: { documents: DocRow[] }) {
         <thead className="border-b border-border bg-surface-muted text-foreground-muted">
           <tr>
             <th className="px-4 py-3 font-medium">Title</th>
+            <th className="px-4 py-3 font-medium">Dept</th>
             <th className="px-4 py-3 font-medium">File</th>
             <th className="px-4 py-3 font-medium">Lang</th>
             <th className="px-4 py-3 font-medium">Chunks</th>
@@ -55,6 +57,7 @@ export function DocumentList({ documents }: { documents: DocRow[] }) {
           {documents.map((doc) => (
             <tr key={doc.id} className="border-b border-border last:border-0">
               <td className="px-4 py-3 font-medium">{doc.title}</td>
+              <td className="px-4 py-3 capitalize text-foreground-muted">{doc.department}</td>
               <td className="px-4 py-3 text-foreground-muted">{doc.filename}</td>
               <td className="px-4 py-3 uppercase text-foreground-muted">{doc.lang}</td>
               <td className="px-4 py-3 tabular-nums text-foreground-muted">{doc.chunk_count}</td>

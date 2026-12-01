@@ -1,9 +1,11 @@
+import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
 
 import { chunkText } from "@/lib/chunk";
+import { getPool } from "@/lib/db";
 import { EMBEDDING_MODEL, embedTexts } from "@/lib/embeddings";
 import { extractText } from "@/lib/extract";
-import { createClient } from "@/lib/supabase/server";
+import { isValidSessionCookie, SESSION_COOKIE } from "@/lib/auth";
 import { logTokenUsage } from "@/lib/tokenTracking";
 
 // Vercel caps serverless function request bodies at 4.5 MB (platform limit,
@@ -12,15 +14,15 @@ import { logTokenUsage } from "@/lib/tokenTracking";
 const MAX_FILE_BYTES = 4 * 1024 * 1024;
 
 export async function POST(request: Request) {
-  const supabase = await createClient();
-  const { data: userData } = await supabase.auth.getUser();
-  if (!userData.user) {
+  const cookieStore = await cookies();
+  if (!isValidSessionCookie(cookieStore.get(SESSION_COOKIE)?.value)) {
     return NextResponse.json({ error: "Not authenticated." }, { status: 401 });
   }
 
-  if (!process.env.OPENAI_API_KEY) {
+  const pool = await getPool();
+  if (!pool) {
     return NextResponse.json(
-      { error: "OPENAI_API_KEY is not configured on the server." },
+      { error: "Cloud SQL is not configured on the server." },
       { status: 500 }
     );
   }
@@ -29,6 +31,7 @@ export async function POST(request: Request) {
   const file = formData.get("file");
   const title = String(formData.get("title") ?? "");
   const lang = String(formData.get("lang") ?? "en");
+  const department = String(formData.get("department") ?? "general");
 
   if (!(file instanceof File) || !title) {
     return NextResponse.json({ error: "Missing file or title." }, { status: 400 });
@@ -57,40 +60,45 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "No extractable text found in file." }, { status: 400 });
   }
 
-  const { data: document, error: docError } = await supabase
-    .from("documents")
-    .insert({ title, filename: file.name, lang, uploaded_by: userData.user.id })
-    .select("id")
-    .single();
-
-  if (docError || !document) {
+  const client = await pool.connect();
+  let documentId: string;
+  try {
+    const result = await client.query(
+      "INSERT INTO documents (title, filename, lang, department) VALUES ($1, $2, $3, $4) RETURNING id",
+      [title, file.name, lang, department]
+    );
+    documentId = result.rows[0].id;
+  } catch (err) {
+    client.release();
     return NextResponse.json(
-      { error: docError?.message ?? "Failed to save document." },
+      { error: err instanceof Error ? err.message : "Failed to save document." },
       { status: 500 }
     );
   }
 
   try {
     const { embeddings, promptTokens } = await embedTexts(chunks);
-    const rows = chunks.map((content, i) => ({
-      document_id: document.id,
-      chunk_index: i,
-      content,
-      embedding: embeddings[i],
-    }));
 
-    const { error: chunkError } = await supabase.from("document_chunks").insert(rows);
-    if (chunkError) throw new Error(chunkError.message);
+    for (let i = 0; i < chunks.length; i++) {
+      const embeddingLiteral = `[${embeddings[i].join(",")}]`;
+      await client.query(
+        "INSERT INTO document_chunks (document_id, chunk_index, content, department, embedding) " +
+          "VALUES ($1, $2, $3, $4, $5::vector)",
+        [documentId, i, chunks[i], department, embeddingLiteral]
+      );
+    }
 
-    await logTokenUsage(supabase, "embedding_upload", EMBEDDING_MODEL, promptTokens);
+    await logTokenUsage("embedding_upload", EMBEDDING_MODEL, promptTokens);
   } catch (err) {
     // Roll back the document row so we don't leave an unembedded, unsearchable entry.
-    await supabase.from("documents").delete().eq("id", document.id);
+    await client.query("DELETE FROM documents WHERE id = $1", [documentId]);
+    client.release();
     return NextResponse.json(
       { error: err instanceof Error ? err.message : "Failed to embed document." },
       { status: 500 }
     );
   }
 
-  return NextResponse.json({ id: document.id, chunks: chunks.length });
+  client.release();
+  return NextResponse.json({ id: documentId, chunks: chunks.length });
 }

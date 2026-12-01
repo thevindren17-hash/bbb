@@ -1,133 +1,195 @@
-"""Shared retrieval + LLM answer logic, channel-agnostic.
+"""Shared retrieval + LLM answer logic, channel-agnostic and department-aware.
 
 Both bot.py (Telegram) and whatsapp_bot.py (future) call into this instead
-of duplicating retrieval/LLM code. Retrieval prefers Supabase vector search
-over the documents uploaded via the admin dashboard, falling back to local
-keyword search over sample_docs.py if Supabase/OpenAI aren't configured.
-Answer generation falls back the same way: LLM synthesis if OPENAI_API_KEY
-is set, else verbatim retrieval ($0 cost) - the bot works at every tier.
+of duplicating retrieval/LLM code.  Retrieval uses hybrid search (vector +
+full-text with RRF) over the documents uploaded via the admin dashboard,
+falling back to local keyword search over sample_docs.py if Supabase/OpenAI
+aren't configured.
+
+Supports per-department document isolation: each department has its own
+document set and system prompt, so one RAG installation serves HR,
+Engineering, Finance, etc. as separate knowledge bases.
 """
 
 import logging
-import os
+from typing import Optional
+
+from sqlalchemy import text as sql_text
 
 import vector_retrieval
+import vertex_client
+from db_client import get_pool
+from reranker import rerank
 from retrieval import search as keyword_search
-from supabase_client import get_client
 from token_tracking import log_usage
 
 logger = logging.getLogger(__name__)
 
-OPENAI_MODEL = os.environ.get("OPENAI_MODEL", "gpt-4o-mini")
-
 DEFAULT_SYSTEM_PROMPT = (
-    "You are an HR assistant for {company}. Answer the staff member's question "
-    "using ONLY the context clauses provided below. If the context does not "
-    "contain enough information to answer, say so and suggest contacting HR "
-    "directly - do not make anything up. Always cite the source document/clause "
-    "for each fact you state. Reply in the same language as the question."
+    "You are a knowledgeable assistant for {company}'s {department} department. "
+    "Answer the question using ONLY the context provided below. If the context "
+    "does not contain enough information to answer, say so clearly and suggest "
+    "the employee contact the relevant department directly - do not make anything "
+    "up. Always cite the source document/clause for each fact you state. Reply "
+    "in the same language as the question."
+)
+
+LOW_CONFIDENCE_ANSWER = (
+    "I found some information but I'm not confident it fully answers your question. "
+    "Please rephrase or contact {department} directly for a definitive answer."
+)
+
+NO_MATCH_ANSWER = (
+    "Sorry, I couldn't find anything relevant in the {department} knowledge base. "
+    "Try rephrasing your question, or contact the {department} team directly."
 )
 
 
-def _get_system_prompt():
-    """Read the (admin-editable, via the dashboard Settings page) system
-    prompt from Supabase, falling back to the default if unset/unavailable."""
-    supabase = get_client()
-    if supabase is None:
+def _get_system_prompt(department: str = "general") -> str:
+    pool = get_pool()
+    if pool is None:
         return DEFAULT_SYSTEM_PROMPT
+
     try:
-        response = (
-            supabase.table("settings").select("value").eq("key", "system_prompt").execute()
-        )
-        if response.data:
-            return response.data[0]["value"]
+        with pool.connect() as conn:
+            row = conn.execute(
+                sql_text("SELECT value FROM settings WHERE key = :key AND department = :department"),
+                {"key": "system_prompt", "department": department},
+            ).mappings().first()
+            if row:
+                return row["value"]
+
+            if department != "general":
+                row = conn.execute(
+                    sql_text("SELECT value FROM settings WHERE key = :key AND department = :department"),
+                    {"key": "system_prompt", "department": "general"},
+                ).mappings().first()
+                if row:
+                    return row["value"]
     except Exception:
         logger.exception("Failed to fetch system_prompt setting; using default.")
     return DEFAULT_SYSTEM_PROMPT
 
 
-def _format_context(docs):
+def _format_context(docs: list[dict]) -> str:
     return "\n\n".join(f"[{doc['source']}]\n{doc['text']}" for doc in docs)
 
 
-def _llm_synthesize(query, docs, company):
-    api_key = os.environ.get("OPENAI_API_KEY")
-    if not api_key:
-        return None
+def _llm_synthesize(
+    query: str, docs: list[dict], company: str, department: str
+) -> Optional[str]:
+    context = _format_context(docs)
+    dept_label = department if department != "general" else "general"
+    system_prompt = (
+        _get_system_prompt(department)
+        .replace("{company}", company)
+        .replace("{department}", dept_label)
+    )
+    user_prompt = f"Context:\n{context}\n\nQuestion: {query}"
 
-    try:
-        from openai import OpenAI
-    except ImportError:
-        logger.warning("openai package not installed; falling back to verbatim retrieval.")
-        return None
-
-    try:
-        client = OpenAI(api_key=api_key)
-        context = _format_context(docs)
-        system_prompt = _get_system_prompt().replace("{company}", company)
-        response = client.chat.completions.create(
-            model=OPENAI_MODEL,
-            messages=[
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": f"Context:\n{context}\n\nQuestion: {query}"},
-            ],
-            temperature=0.2,
+    answer, usage = vertex_client.generate(system_prompt, user_prompt)
+    if answer and usage:
+        log_usage(
+            "chat",
+            vertex_client.GENERATION_MODEL,
+            usage["prompt_tokens"],
+            usage["completion_tokens"],
         )
-        if response.usage:
-            log_usage(
-                "chat",
-                OPENAI_MODEL,
-                response.usage.prompt_tokens,
-                response.usage.completion_tokens,
-            )
-        return response.choices[0].message.content.strip()
-    except Exception:
-        logger.exception("LLM synthesis failed; falling back to verbatim retrieval.")
-        return None
+    return answer
 
 
-def _retrieve(query, top_k):
-    docs = vector_retrieval.search(query, top_k=top_k)
-    if docs is not None:
-        return docs
+def _retrieve(
+    query: str, top_k: int, department: Optional[str] = None
+) -> Optional[list[dict]]:
+    candidates = vector_retrieval.search(
+        query, top_k=top_k * 3, department=department
+    )
+    if candidates is not None:
+        return rerank(query, candidates, top_k=top_k)
     return keyword_search(query, top_k=top_k)
 
 
-def _log_question(channel, query, result, lang):
-    supabase = get_client()
-    if supabase is None:
+def _assess_confidence(docs: list[dict]) -> str:
+    """Return 'high', 'low', or 'none' based on retrieval quality."""
+    if not docs:
+        return "none"
+
+    top_similarity = max(d.get("similarity", 0.0) for d in docs)
+    top_rrf = max(d.get("rrf_score", 0.0) for d in docs)
+
+    if top_similarity >= 0.45 or top_rrf >= 0.025:
+        return "high"
+    if top_similarity >= 0.30:
+        return "low"
+    return "none"
+
+
+def _log_question(
+    channel: str,
+    query: str,
+    result: dict,
+    lang: Optional[str],
+    department: str,
+):
+    pool = get_pool()
+    if pool is None:
         return
     try:
-        supabase.table("questions_log").insert(
-            {
-                "channel": channel,
-                "question": query,
-                "answer": result["answer"],
-                "matched_sources": result["sources"],
-                "generated_by": result["generated_by"],
-                "lang": lang,
-            }
-        ).execute()
+        with pool.connect() as conn:
+            conn.execute(
+                sql_text(
+                    "INSERT INTO questions_log "
+                    "(channel, question, answer, matched_sources, generated_by, lang, department) "
+                    "VALUES (:channel, :question, :answer, :matched_sources, :generated_by, :lang, :department)"
+                ),
+                {
+                    "channel": channel,
+                    "question": query,
+                    "answer": result["answer"],
+                    "matched_sources": result["sources"],
+                    "generated_by": result["generated_by"],
+                    "lang": lang,
+                    "department": department,
+                },
+            )
+            conn.commit()
     except Exception:
-        logger.exception("Failed to log question to Supabase.")
+        logger.exception("Failed to log question to Cloud SQL.")
 
 
-def get_answer(query, company="the company", top_k=3, channel="telegram", lang=None):
-    """Return {"answer": str, "sources": [str], "generated_by": "llm"|"retrieval"|"none"}."""
-    docs = _retrieve(query, top_k=top_k)
-    if not docs:
+def get_answer(
+    query: str,
+    company: str = "the company",
+    top_k: int = 5,
+    channel: str = "telegram",
+    lang: Optional[str] = None,
+    department: str = "general",
+) -> dict:
+    """Return {"answer": str, "sources": [str], "generated_by": "llm"|"retrieval"|"none",
+    "confidence": "high"|"low"|"none", "department": str}."""
+    dept_label = department if department != "general" else "the relevant department"
+
+    docs = _retrieve(query, top_k=top_k, department=department)
+    confidence = _assess_confidence(docs or [])
+
+    if confidence == "none" or not docs:
         result = {
-            "answer": "Sorry, I couldn't find anything relevant. Try rephrasing, or contact HR directly.",
+            "answer": NO_MATCH_ANSWER.replace("{department}", dept_label),
             "sources": [],
             "generated_by": "none",
+            "confidence": "none",
+            "department": department,
         }
-    else:
-        llm_answer = _llm_synthesize(query, docs, company)
+    elif confidence == "low":
+        llm_answer = _llm_synthesize(query, docs, company, department)
         if llm_answer:
+            caveat = LOW_CONFIDENCE_ANSWER.replace("{department}", dept_label)
             result = {
-                "answer": llm_answer,
+                "answer": f"{llm_answer}\n\n---\n_{caveat}_",
                 "sources": [d["source"] for d in docs],
                 "generated_by": "llm",
+                "confidence": "low",
+                "department": department,
             }
         else:
             verbatim = "\n\n---\n\n".join(f"\U0001F4C4 {d['source']}\n{d['text']}" for d in docs)
@@ -135,7 +197,28 @@ def get_answer(query, company="the company", top_k=3, channel="telegram", lang=N
                 "answer": verbatim,
                 "sources": [d["source"] for d in docs],
                 "generated_by": "retrieval",
+                "confidence": "low",
+                "department": department,
+            }
+    else:
+        llm_answer = _llm_synthesize(query, docs, company, department)
+        if llm_answer:
+            result = {
+                "answer": llm_answer,
+                "sources": [d["source"] for d in docs],
+                "generated_by": "llm",
+                "confidence": "high",
+                "department": department,
+            }
+        else:
+            verbatim = "\n\n---\n\n".join(f"\U0001F4C4 {d['source']}\n{d['text']}" for d in docs)
+            result = {
+                "answer": verbatim,
+                "sources": [d["source"] for d in docs],
+                "generated_by": "retrieval",
+                "confidence": "high",
+                "department": department,
             }
 
-    _log_question(channel, query, result, lang)
+    _log_question(channel, query, result, lang, department)
     return result

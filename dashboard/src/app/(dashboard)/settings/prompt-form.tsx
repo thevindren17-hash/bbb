@@ -5,7 +5,7 @@ import { useState } from "react";
 
 import { updateSystemPrompt } from "./actions";
 
-export function PromptForm({ initialValue }: { initialValue: string }) {
+export function PromptForm({ department, initialValue }: { department: string; initialValue: string }) {
   const router = useRouter();
   const [value, setValue] = useState(initialValue);
   const [status, setStatus] = useState<"idle" | "saving" | "saved" | "error">("idle");
@@ -18,6 +18,7 @@ export function PromptForm({ initialValue }: { initialValue: string }) {
     try {
       const formData = new FormData();
       formData.set("system_prompt", value);
+      formData.set("department", department);
       await updateSystemPrompt(formData);
       setStatus("saved");
       router.refresh();
@@ -35,12 +36,13 @@ export function PromptForm({ initialValue }: { initialValue: string }) {
           setValue(e.target.value);
           setStatus("idle");
         }}
-        rows={8}
+        rows={6}
         className="w-full rounded-lg border border-border bg-background px-3 py-2 font-mono text-sm outline-none transition-colors focus:border-accent"
       />
       <p className="text-xs text-foreground-muted">
-        Use <code className="rounded bg-surface-muted px-1">{"{company}"}</code> anywhere you want
-        the company name inserted. Takes effect on the bot&apos;s next reply - no redeploy needed.
+        Use <code className="rounded bg-surface-muted px-1">{"{company}"}</code> for the company name and{" "}
+        <code className="rounded bg-surface-muted px-1">{"{department}"}</code> for the department name.
+        Takes effect on the bot&apos;s next reply.
       </p>
       <div className="flex items-center gap-3">
         <button

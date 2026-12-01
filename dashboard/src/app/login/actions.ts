@@ -1,25 +1,31 @@
 "use server";
 
+import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 
-import { createClient } from "@/lib/supabase/server";
+import { checkPassword, createSessionCookieValue, SESSION_COOKIE } from "@/lib/auth";
 
 export async function signIn(formData: FormData) {
-  const email = String(formData.get("email") ?? "");
   const password = String(formData.get("password") ?? "");
 
-  const supabase = await createClient();
-  const { error } = await supabase.auth.signInWithPassword({ email, password });
-
-  if (error) {
-    redirect(`/login?error=${encodeURIComponent(error.message)}`);
+  if (!checkPassword(password)) {
+    redirect(`/login?error=${encodeURIComponent("Incorrect password.")}`);
   }
+
+  const cookieStore = await cookies();
+  cookieStore.set(SESSION_COOKIE, createSessionCookieValue(), {
+    httpOnly: true,
+    secure: true,
+    sameSite: "lax",
+    path: "/",
+    maxAge: 60 * 60 * 24 * 7, // 7 days
+  });
 
   redirect("/overview");
 }
 
 export async function signOut() {
-  const supabase = await createClient();
-  await supabase.auth.signOut();
+  const cookieStore = await cookies();
+  cookieStore.delete(SESSION_COOKIE);
   redirect("/login");
 }

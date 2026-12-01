@@ -2,7 +2,7 @@ import { MessageCircleQuestion, MessageCircleX } from "lucide-react";
 
 import { PageHeader } from "@/components/page-header";
 import { StatCard } from "@/components/stat-card";
-import { createClient } from "@/lib/supabase/server";
+import { getPool } from "@/lib/db";
 
 type LogRow = {
   question: string;
@@ -13,23 +13,28 @@ type LogRow = {
 };
 
 export default async function AnalyticsPage() {
-  const supabase = await createClient();
+  const pool = await getPool();
 
-  const [{ count: totalCount }, { count: unansweredCount }, { data: recent }] = await Promise.all([
-    supabase.from("questions_log").select("*", { count: "exact", head: true }),
-    supabase
-      .from("questions_log")
-      .select("*", { count: "exact", head: true })
-      .eq("generated_by", "none"),
-    supabase
-      .from("questions_log")
-      .select("question, channel, generated_by, lang, created_at")
-      .order("created_at", { ascending: false })
-      .limit(20)
-      .returns<LogRow[]>(),
-  ]);
+  let totalCount = 0;
+  let unansweredCount = 0;
+  let rows: LogRow[] = [];
 
-  const rows = recent ?? [];
+  if (pool) {
+    const [totalRes, unansweredRes, recentRes] = await Promise.all([
+      pool.query<{ count: string }>("SELECT COUNT(*) FROM questions_log"),
+      pool.query<{ count: string }>(
+        "SELECT COUNT(*) FROM questions_log WHERE generated_by = 'none'"
+      ),
+      pool.query<LogRow>(
+        "SELECT question, channel, generated_by, lang, created_at FROM questions_log " +
+          "ORDER BY created_at DESC LIMIT 20"
+      ),
+    ]);
+
+    totalCount = Number(totalRes.rows[0]?.count ?? 0);
+    unansweredCount = Number(unansweredRes.rows[0]?.count ?? 0);
+    rows = recentRes.rows;
+  }
 
   return (
     <div className="space-y-8">

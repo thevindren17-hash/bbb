@@ -1,14 +1,24 @@
-"""Telegram bot, polling-based."""
+"""Telegram bot, polling-based. Supports department routing via /dept command
+or per-group mapping so each Telegram group can be tied to one department."""
 
 import logging
 import os
 
 from dotenv import load_dotenv
 from telegram import Update
-from telegram.ext import ApplicationBuilder, CommandHandler, ContextTypes, MessageHandler, filters
+from telegram.ext import (
+    ApplicationBuilder,
+    CommandHandler,
+    ContextTypes,
+    MessageHandler,
+    filters,
+)
 
 from answer_engine import get_answer
 from jd_generator import generate_interview_questions, generate_job_ad
+from sqlalchemy import text as sql_text
+
+from db_client import get_pool
 
 load_dotenv()
 
@@ -16,25 +26,78 @@ logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 COMPANY_NAME = os.environ.get("COMPANY_NAME", "Star Media Group")
+DEFAULT_DEPARTMENT = os.environ.get("DEFAULT_DEPARTMENT", "general")
 
 START_TEXT = (
-    "Hi! I'm the SMG HR Assistant.\n\n"
-    "Ask me a question about company policy or the Employment Act, e.g.:\n"
-    "  \"How many annual leave days am I entitled to?\"\n\n"
-    "Other commands:\n"
-    "/jd <title> ; <department> ; <responsibility1, responsibility2> ; <requirement1, requirement2>\n"
+    "Hi! I'm the {company} Knowledge Assistant.\n\n"
+    "Ask me a question about company policy, procedures, or guidelines.\n\n"
+    "Commands:\n"
+    "/dept <name> — switch department (e.g. /dept hr, /dept engineering)\n"
+    "/dept — show current department\n"
+    "/jd <title> ; <department> ; <responsibilities> ; <requirements>\n"
     "/interview <general|technical|management>"
 )
 
 
+def _get_department(context: ContextTypes.DEFAULT_TYPE, chat_id: int) -> str:
+    """Resolve department: check per-chat override first, then check if this
+    Telegram group is mapped to a department in Cloud SQL, then fall back to
+    the default."""
+    per_chat = (context.chat_data or {}).get("department")
+    if per_chat:
+        return per_chat
+
+    pool = get_pool()
+    if pool:
+        try:
+            with pool.connect() as conn:
+                row = conn.execute(
+                    sql_text(
+                        "SELECT department FROM department_mappings "
+                        "WHERE channel = :channel AND channel_id = :channel_id"
+                    ),
+                    {"channel": "telegram", "channel_id": str(chat_id)},
+                ).mappings().first()
+                if row:
+                    return row["department"]
+        except Exception:
+            pass
+
+    return DEFAULT_DEPARTMENT
+
+
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text(START_TEXT)
+    dept = _get_department(context, update.effective_chat.id)
+    text = START_TEXT.format(company=COMPANY_NAME)
+    if dept != "general":
+        text += f"\n\nCurrently answering from: *{dept}* department"
+    await update.message.reply_text(text, parse_mode="Markdown")
+
+
+async def dept_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    raw = update.message.text.partition(" ")[2].strip().lower()
+    if not raw:
+        current = _get_department(context, update.effective_chat.id)
+        await update.message.reply_text(f"Current department: *{current}*", parse_mode="Markdown")
+        return
+
+    context.chat_data["department"] = raw
+    await update.message.reply_text(
+        f"Switched to *{raw}* department. Questions will now search {raw} documents only.",
+        parse_mode="Markdown",
+    )
 
 
 async def handle_question(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.message.text
-    result = get_answer(query, company=COMPANY_NAME)
-    await update.message.reply_text(result["answer"])
+    dept = _get_department(context, update.effective_chat.id)
+    result = get_answer(query, company=COMPANY_NAME, department=dept)
+
+    answer = result["answer"]
+    if result.get("confidence") == "low":
+        answer = f"⚠️ Low confidence answer:\n\n{answer}"
+
+    await update.message.reply_text(answer)
 
 
 async def jd_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -77,11 +140,12 @@ def main():
 
     app = ApplicationBuilder().token(token).build()
     app.add_handler(CommandHandler("start", start))
+    app.add_handler(CommandHandler("dept", dept_command))
     app.add_handler(CommandHandler("jd", jd_command))
     app.add_handler(CommandHandler("interview", interview_command))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_question))
 
-    logger.info("SMG HR Assistant bot starting (polling)...")
+    logger.info("Knowledge Assistant bot starting (polling)...")
     app.run_polling()
 
 

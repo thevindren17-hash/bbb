@@ -3,7 +3,7 @@ import { DollarSign, FileText, MessageCircleQuestion, MessageCircleX } from "luc
 import { DonutChart } from "@/components/donut-chart";
 import { PageHeader } from "@/components/page-header";
 import { StatCard } from "@/components/stat-card";
-import { createClient } from "@/lib/supabase/server";
+import { getPool } from "@/lib/db";
 
 const SOURCE_LABELS: Record<string, string> = {
   chat: "Chat replies",
@@ -18,40 +18,50 @@ const GENERATED_BY_LABELS: Record<string, string> = {
 };
 
 export default async function OverviewPage() {
-  const supabase = await createClient();
+  const pool = await getPool();
 
   const since = new Date();
   since.setDate(since.getDate() - 30);
 
-  const [{ count: documentCount }, { count: questionCount }, { count: unansweredCount }, { data: questionRows }, { data: tokenRows }] =
-    await Promise.all([
-      supabase.from("documents").select("*", { count: "exact", head: true }),
-      supabase.from("questions_log").select("*", { count: "exact", head: true }),
-      supabase
-        .from("questions_log")
-        .select("*", { count: "exact", head: true })
-        .eq("generated_by", "none"),
-      supabase
-        .from("questions_log")
-        .select("generated_by")
-        .gte("created_at", since.toISOString())
-        .returns<{ generated_by: string | null }[]>(),
-      supabase
-        .from("token_usage")
-        .select("source, total_tokens, estimated_cost_usd")
-        .gte("created_at", since.toISOString())
-        .returns<{ source: string; total_tokens: number; estimated_cost_usd: number }[]>(),
+  let documentCount = 0;
+  let questionCount = 0;
+  let unansweredCount = 0;
+  let questionRows: { generated_by: string | null }[] = [];
+  let tokenRows: { source: string; total_tokens: number; estimated_cost_usd: number }[] = [];
+
+  if (pool) {
+    const [docRes, qRes, unansweredRes, qRowsRes, tokenRowsRes] = await Promise.all([
+      pool.query<{ count: string }>("SELECT COUNT(*) FROM documents"),
+      pool.query<{ count: string }>("SELECT COUNT(*) FROM questions_log"),
+      pool.query<{ count: string }>(
+        "SELECT COUNT(*) FROM questions_log WHERE generated_by = 'none'"
+      ),
+      pool.query<{ generated_by: string | null }>(
+        "SELECT generated_by FROM questions_log WHERE created_at >= $1",
+        [since.toISOString()]
+      ),
+      pool.query<{ source: string; total_tokens: number; estimated_cost_usd: number }>(
+        "SELECT source, total_tokens, estimated_cost_usd FROM token_usage WHERE created_at >= $1",
+        [since.toISOString()]
+      ),
     ]);
+
+    documentCount = Number(docRes.rows[0]?.count ?? 0);
+    questionCount = Number(qRes.rows[0]?.count ?? 0);
+    unansweredCount = Number(unansweredRes.rows[0]?.count ?? 0);
+    questionRows = qRowsRes.rows;
+    tokenRows = tokenRowsRes.rows;
+  }
 
   const bySource: Record<string, number> = {};
   let monthCost = 0;
-  for (const row of tokenRows ?? []) {
+  for (const row of tokenRows) {
     bySource[row.source] = (bySource[row.source] ?? 0) + row.total_tokens;
     monthCost += row.estimated_cost_usd;
   }
 
   const byAnswerSource: Record<string, number> = {};
-  for (const row of questionRows ?? []) {
+  for (const row of questionRows) {
     const key = row.generated_by ?? "none";
     byAnswerSource[key] = (byAnswerSource[key] ?? 0) + 1;
   }
