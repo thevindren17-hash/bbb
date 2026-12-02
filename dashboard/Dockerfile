@@ -1,7 +1,8 @@
-# Multi-stage build: the final image only contains the standalone output
-# (Next's minimal server.js + the node_modules subset it actually needs),
-# not the full build toolchain or source tree - keeps the Cloud Run image
-# small and startup fast.
+# Ships the full production node_modules + .next build output and runs
+# `next start`, rather than Next's `output: "standalone"` auto-trace -
+# that trace silently produced an incomplete copy of
+# @google-cloud/cloud-sql-connector, breaking its connection at runtime.
+# Bigger image, but correct.
 
 FROM node:22-alpine AS deps
 WORKDIR /app
@@ -18,18 +19,18 @@ FROM node:22-alpine AS runner
 WORKDIR /app
 ENV NODE_ENV=production
 
-# Next's standalone server runs best as a non-root user.
 RUN addgroup --system --gid 1001 nodejs \
     && adduser --system --uid 1001 nextjs
 
-COPY --from=builder /app/public ./public
-COPY --from=builder --chown=nextjs:nodejs /app/.next/standalone ./
-COPY --from=builder --chown=nextjs:nodejs /app/.next/static ./.next/static
+COPY --from=builder /app/node_modules ./node_modules
+COPY --from=builder /app/package.json ./package.json
+COPY --from=builder /app/next.config.ts ./next.config.ts
+COPY --from=builder --chown=nextjs:nodejs /app/public ./public
+COPY --from=builder --chown=nextjs:nodejs /app/.next ./.next
 
 USER nextjs
 
-# Cloud Run sets $PORT; Next's standalone server.js reads it directly.
 ENV PORT=8080
 EXPOSE 8080
 
-CMD ["node", "server.js"]
+CMD ["sh", "-c", "npx next start -p $PORT -H 0.0.0.0"]

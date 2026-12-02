@@ -2,11 +2,12 @@ import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
   /* config options here */
-  // Cloud Run deploys a container, not a filesystem with `npm install` run
-  // on it - standalone output bundles only the files actually needed to
-  // run (including the minimal node_modules subset), skipping the full
-  // node_modules tree and keeping the image small.
-  output: "standalone",
+  // NOTE: deliberately NOT using output: "standalone". Its automatic
+  // dependency file-tracing silently produced an incomplete copy of
+  // @google-cloud/cloud-sql-connector (present in dev/`next build`'s own
+  // type-check, but the connector fell back to a broken plain host:port
+  // TCP connect at runtime in the traced output) - see Dockerfile, which
+  // ships the full node_modules instead and runs `next start`.
   // This is an internal, auth-gated admin tool — every page depends on the
   // session, so Cache Components' static-shell/Suspense model (built for
   // public, partially-static pages) just adds ceremony here. Plain dynamic
