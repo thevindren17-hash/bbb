@@ -56,8 +56,8 @@ export default async function OverviewPage() {
   const bySource: Record<string, number> = {};
   let monthCost = 0;
   for (const row of tokenRows) {
-    bySource[row.source] = (bySource[row.source] ?? 0) + row.total_tokens;
-    monthCost += row.estimated_cost_usd;
+    bySource[row.source] = (bySource[row.source] ?? 0) + Number(row.total_tokens);
+    monthCost += Number(row.estimated_cost_usd);
   }
 
   const byAnswerSource: Record<string, number> = {};

@@ -43,7 +43,12 @@ export default async function UsagePage() {
         "SELECT source, total_tokens, estimated_cost_usd, created_at FROM token_usage WHERE created_at >= $1",
         [monthStart.toISOString()]
       );
-      rows = result.rows;
+      // pg returns numeric/bigint columns as strings, not numbers.
+      rows = result.rows.map((row) => ({
+        ...row,
+        total_tokens: Number(row.total_tokens),
+        estimated_cost_usd: Number(row.estimated_cost_usd),
+      }));
     } catch (err) {
       errorMessage = err instanceof Error ? err.message : "Failed to load usage.";
     }
