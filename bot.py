@@ -145,8 +145,30 @@ def main():
     app.add_handler(CommandHandler("interview", interview_command))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_question))
 
-    logger.info("Knowledge Assistant bot starting (polling)...")
-    app.run_polling()
+    # Cloud Run only runs containers that serve HTTP, so a bare polling loop
+    # (which never listens on a port) gets killed/restarted unpredictably
+    # there. Set WEBHOOK_URL (the deployed Cloud Run service URL) to switch
+    # to webhook mode for that environment; leave it unset for local/Cloud
+    # Shell testing, where polling (no public URL needed) keeps working
+    # exactly as before.
+    webhook_url = os.environ.get("WEBHOOK_URL")
+    if webhook_url:
+        port = int(os.environ.get("PORT", "8080"))
+        secret_token = os.environ.get("TELEGRAM_WEBHOOK_SECRET")
+        if not secret_token:
+            raise RuntimeError("Set TELEGRAM_WEBHOOK_SECRET when running with WEBHOOK_URL set.")
+        url_path = "webhook"
+        logger.info("Knowledge Assistant bot starting (webhook on port %s)...", port)
+        app.run_webhook(
+            listen="0.0.0.0",
+            port=port,
+            url_path=url_path,
+            webhook_url=f"{webhook_url.rstrip('/')}/{url_path}",
+            secret_token=secret_token,
+        )
+    else:
+        logger.info("Knowledge Assistant bot starting (polling)...")
+        app.run_polling()
 
 
 if __name__ == "__main__":

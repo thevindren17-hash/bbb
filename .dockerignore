@@ -1,0 +1,12 @@
+dashboard/node_modules
+dashboard/.next
+.git
+.env*
+!.env.example
+__pycache__
+*.pyc
+.venv
+venv
+*.pdf
+supabase_dump.sql
+README-cloudshell.txt
