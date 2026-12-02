@@ -1,8 +1,7 @@
-# Ships the full production node_modules + .next build output and runs
-# `next start`, rather than Next's `output: "standalone"` auto-trace -
-# that trace silently produced an incomplete copy of
-# @google-cloud/cloud-sql-connector, breaking its connection at runtime.
-# Bigger image, but correct.
+# Runs the Cloud SQL Auth Proxy as its own background process inside the
+# container, and has the app connect to it over plain localhost TCP (see
+# lib/db.ts and docker-entrypoint.sh) - avoids the in-process connector
+# library entirely, which Next's server bundler kept silently breaking.
 
 FROM node:22-alpine AS deps
 WORKDIR /app
@@ -15,22 +14,34 @@ COPY --from=deps /app/node_modules ./node_modules
 COPY . .
 RUN npm run build
 
-FROM node:22-alpine AS runner
+# node:22-slim (glibc/Debian), not alpine - simpler to fetch and run
+# Google's cloud-sql-proxy binary on, and apt is on hand for that one-time
+# download.
+FROM node:22-slim AS runner
 WORKDIR /app
 ENV NODE_ENV=production
 
-RUN addgroup --system --gid 1001 nodejs \
-    && adduser --system --uid 1001 nextjs
+RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates \
+    && curl -fsSL -o /usr/local/bin/cloud-sql-proxy \
+       https://storage.googleapis.com/cloud-sql-connectors/cloud-sql-proxy/v2.26.2/cloud-sql-proxy.linux.amd64 \
+    && chmod +x /usr/local/bin/cloud-sql-proxy \
+    && apt-get purge -y curl \
+    && apt-get autoremove -y \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN groupadd --system nodejs && useradd --system --gid nodejs nextjs
 
 COPY --from=builder /app/node_modules ./node_modules
 COPY --from=builder /app/package.json ./package.json
 COPY --from=builder /app/next.config.ts ./next.config.ts
 COPY --from=builder --chown=nextjs:nodejs /app/public ./public
 COPY --from=builder --chown=nextjs:nodejs /app/.next ./.next
+COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
+RUN chmod +x /usr/local/bin/docker-entrypoint.sh
 
 USER nextjs
 
 ENV PORT=8080
 EXPOSE 8080
 
-CMD ["sh", "-c", "npx next start -p $PORT -H 0.0.0.0"]
+ENTRYPOINT ["docker-entrypoint.sh"]
