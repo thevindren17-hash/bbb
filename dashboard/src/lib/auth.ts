@@ -1,49 +1,59 @@
-import { createHmac, timingSafeEqual } from "crypto";
+import { getApps, initializeApp } from "firebase-admin/app";
+import { getAuth, type DecodedIdToken } from "firebase-admin/auth";
 
-// Minimal single-admin session auth, replacing Supabase Auth. No user table,
-// no sign-up - just one shared ADMIN_PASSWORD (store it in Secret Manager in
-// production). The session cookie is a signed token so it can't be forged
-// without SESSION_SECRET; there's no server-side session store to check.
-//
-// This is meant to be temporary: once this app is deployed to Cloud Run,
-// put Identity-Aware Proxy (IAP) in front of it for real Google-account
-// sign-in, and this cookie check becomes redundant.
+// Google sign-in via Identity Platform, replacing the single shared-password
+// scheme. No service account key file needed - initializeApp() with no
+// explicit credentials uses Application Default Credentials automatically,
+// same as everything else in this project (Cloud Run's own service account
+// in production, the logged-in gcloud user in Cloud Shell/local dev).
 
 export const SESSION_COOKIE = "smg_session";
-const SESSION_VALUE = "authenticated";
+const SESSION_MAX_AGE_MS = 1000 * 60 * 60 * 24 * 7; // 7 days
 
-function getSecret(): string {
-  const secret = process.env.SESSION_SECRET;
-  if (!secret) {
-    throw new Error("SESSION_SECRET is not configured on the server.");
+function getAdminApp() {
+  const apps = getApps();
+  return apps.length ? apps[0] : initializeApp();
+}
+
+function getAllowedEmails(): string[] {
+  return (process.env.ALLOWED_ADMIN_EMAILS ?? "")
+    .split(",")
+    .map((e) => e.trim().toLowerCase())
+    .filter(Boolean);
+}
+
+export function isAuthorizedEmail(email: string | undefined): boolean {
+  if (!email) return false;
+  const allowed = getAllowedEmails();
+  // If nobody configured an allowlist yet, fail closed - an empty list
+  // must never mean "everyone with a Google account is let in."
+  if (allowed.length === 0) return false;
+  return allowed.includes(email.toLowerCase());
+}
+
+// Verifies the Google ID token from the client's just-completed sign-in,
+// checks it against the admin email allowlist, and mints a long-lived
+// session cookie (Identity Platform's own mechanism - not our own signing
+// scheme) for the httpOnly cookie proxy.ts and pages check.
+export async function createSessionCookie(idToken: string): Promise<string> {
+  const auth = getAuth(getAdminApp());
+  const decoded = await auth.verifyIdToken(idToken);
+  if (!isAuthorizedEmail(decoded.email)) {
+    throw new Error("This Google account is not authorized for this dashboard.");
   }
-  return secret;
+  return auth.createSessionCookie(idToken, { expiresIn: SESSION_MAX_AGE_MS });
 }
 
-function sign(value: string): string {
-  return createHmac("sha256", getSecret()).update(value).digest("hex");
-}
-
-export function checkPassword(password: string): boolean {
-  const expected = process.env.ADMIN_PASSWORD;
-  if (!expected) return false;
-  const a = Buffer.from(password);
-  const b = Buffer.from(expected);
-  if (a.length !== b.length) return false;
-  return timingSafeEqual(a, b);
-}
-
-export function createSessionCookieValue(): string {
-  return `${SESSION_VALUE}.${sign(SESSION_VALUE)}`;
-}
-
-export function isValidSessionCookie(cookieValue: string | undefined): boolean {
-  if (!cookieValue) return false;
-  const [value, signature] = cookieValue.split(".");
-  if (!value || !signature) return false;
-  const expectedSignature = sign(value);
-  const a = Buffer.from(signature);
-  const b = Buffer.from(expectedSignature);
-  if (a.length !== b.length) return false;
-  return value === SESSION_VALUE && timingSafeEqual(a, b);
+export async function verifySessionCookie(
+  cookieValue: string | undefined
+): Promise<DecodedIdToken | null> {
+  if (!cookieValue) return null;
+  try {
+    const auth = getAuth(getAdminApp());
+    const decoded = await auth.verifySessionCookie(cookieValue, true);
+    if (!isAuthorizedEmail(decoded.email)) return null;
+    return decoded;
+  } catch {
+    return null;
+  }
 }

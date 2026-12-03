@@ -5,7 +5,7 @@ import { chunkText } from "@/lib/chunk";
 import { getPool } from "@/lib/db";
 import { EMBEDDING_MODEL, embedTexts } from "@/lib/embeddings";
 import { extractText } from "@/lib/extract";
-import { isValidSessionCookie, SESSION_COOKIE } from "@/lib/auth";
+import { SESSION_COOKIE, verifySessionCookie } from "@/lib/auth";
 import { logTokenUsage } from "@/lib/tokenTracking";
 
 // Vercel caps serverless function request bodies at 4.5 MB (platform limit,
@@ -15,7 +15,8 @@ const MAX_FILE_BYTES = 4 * 1024 * 1024;
 
 export async function POST(request: Request) {
   const cookieStore = await cookies();
-  if (!isValidSessionCookie(cookieStore.get(SESSION_COOKIE)?.value)) {
+  const session = await verifySessionCookie(cookieStore.get(SESSION_COOKIE)?.value);
+  if (!session) {
     return NextResponse.json({ error: "Not authenticated." }, { status: 401 });
   }
 
