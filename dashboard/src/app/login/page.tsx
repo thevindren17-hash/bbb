@@ -1,9 +1,9 @@
 "use client";
 
-import { getRedirectResult, signInWithRedirect } from "firebase/auth";
+import { signInWithPopup } from "firebase/auth";
 import { Sparkles } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 
 import { getFirebaseAuth, googleProvider } from "@/lib/firebaseClient";
 
@@ -12,46 +12,39 @@ export default function LoginPage() {
   const [status, setStatus] = useState<"idle" | "signing-in" | "error">("idle");
   const [errorMessage, setErrorMessage] = useState("");
 
-  // Popup-based sign-in gets silently blocked inside sandboxed iframes
-  // (e.g. Cloud Shell's Web Preview) with no catchable error - redirect-based
-  // sign-in is a plain page navigation instead, which works there too. This
-  // runs on page load to pick up the result after Google redirects back.
-  useEffect(() => {
-    async function handleRedirectResult() {
-      try {
-        const auth = getFirebaseAuth();
-        const result = await getRedirectResult(auth);
-        if (!result) return;
-
-        setStatus("signing-in");
-        const idToken = await result.user.getIdToken();
-
-        const response = await fetch("/api/auth/session", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ idToken }),
-        });
-
-        if (!response.ok) {
-          const body = await response.json().catch(() => ({ error: "Sign-in failed." }));
-          throw new Error(body.error ?? "Sign-in failed.");
-        }
-
-        router.push("/overview");
-        router.refresh();
-      } catch (err) {
-        setStatus("error");
-        setErrorMessage(err instanceof Error ? err.message : "Sign-in failed.");
-      }
-    }
-    handleRedirectResult();
-  }, [router]);
-
+  // Popup, not redirect: redirect-based sign-in needs cross-domain storage
+  // access to carry its result back (this app's domain differs from
+  // Identity Platform's authDomain), which browsers increasingly block by
+  // default - it failed silently, no error, getRedirectResult() just
+  // always returned null. Popups use a direct postMessage channel instead,
+  // not storage, so they don't hit that. (Redirect was only needed to work
+  // around Cloud Shell's sandboxed preview iframe blocking popups - not an
+  // issue on this real deployed domain.)
   async function handleSignIn() {
     setStatus("signing-in");
     setErrorMessage("");
-    const auth = getFirebaseAuth();
-    await signInWithRedirect(auth, googleProvider);
+    try {
+      const auth = getFirebaseAuth();
+      const result = await signInWithPopup(auth, googleProvider);
+      const idToken = await result.user.getIdToken();
+
+      const response = await fetch("/api/auth/session", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ idToken }),
+      });
+
+      if (!response.ok) {
+        const body = await response.json().catch(() => ({ error: "Sign-in failed." }));
+        throw new Error(body.error ?? "Sign-in failed.");
+      }
+
+      router.push("/overview");
+      router.refresh();
+    } catch (err) {
+      setStatus("error");
+      setErrorMessage(err instanceof Error ? err.message : "Sign-in failed.");
+    }
   }
 
   return (
